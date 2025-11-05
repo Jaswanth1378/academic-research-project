@@ -1,0 +1,8 @@
+{
+  "name": "tts_speaker_agent",
+  "description": "Converts text to speech using ElevenLabs TTS MCP",
+  "endpoints": [
+    "run"
+  ],
+  "version": "1.0.0"
+}

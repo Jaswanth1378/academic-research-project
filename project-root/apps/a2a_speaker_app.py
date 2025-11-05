@@ -1,0 +1,81 @@
+"""
+Standardized Agent-to-Agent (A2A) FastAPI server.
+"""
+
+import os
+import json
+import inspect
+from typing import Dict, Any, Callable, Optional
+
+from fastapi import FastAPI, Body
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+class AgentRequest(BaseModel):
+    message: str = Field(..., description="The message to process")
+    context: Dict[str, Any] = Field(default_factory=dict)
+    session_id: Optional[str] = Field(None)
+
+class AgentResponse(BaseModel):
+    message: str
+    status: str = "success"
+    data: Dict[str, Any] = Field(default_factory=dict)
+    session_id: Optional[str] = None
+
+def create_agent_server(
+    name: str,
+    description: str,
+    task_manager: Any,
+    endpoints: Optional[Dict[str, Callable]] = None,
+    well_known_path: Optional[str] = None
+) -> FastAPI:
+    app = FastAPI(title=f"{name} Agent", description=description)
+
+    if well_known_path is None:
+        module_path = inspect.getmodule(inspect.stack()[1][0]).__file__
+        well_known_path = os.path.join(os.path.dirname(module_path), ".well-known")
+
+    os.makedirs(well_known_path, exist_ok=True)
+    agent_json_path = os.path.join(well_known_path, "agent.json")
+
+    if not os.path.exists(agent_json_path):
+        endpoint_names = ["run"]
+        if endpoints:
+            endpoint_names.extend(endpoints.keys())
+        agent_metadata = {
+            "name": name,
+            "description": description,
+            "endpoints": endpoint_names,
+            "version": "1.0.0"
+        }
+        with open(agent_json_path, "w") as f:
+            json.dump(agent_metadata, f, indent=2)
+
+    @app.post("/run", response_model=AgentResponse)
+    async def run(request: AgentRequest = Body(...)):
+        try:
+            result = await task_manager.process_task(request.message, request.context, request.session_id)
+            return AgentResponse(
+                message=result.get("message", "Task completed"),
+                status=result.get("status", "success"),
+                data=result.get("data", {}),
+                session_id=request.session_id
+            )
+        except Exception as e:
+            return AgentResponse(
+                message=f"Error processing request: {str(e)}",
+                status="error",
+                data={"error_type": type(e).__name__},
+                session_id=request.session_id
+            )
+
+    @app.get("/.well-known/agent.json")
+    async def get_metadata():
+        with open(agent_json_path, "r") as f:
+            return JSONResponse(content=json.load(f))
+
+    if endpoints:
+        for path, handler in endpoints.items():
+            app.add_api_route(f"/{path}", handler, methods=["POST"])
+
+    return app
